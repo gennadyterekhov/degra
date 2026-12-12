@@ -1,6 +1,4 @@
 
-build:
-	go build -o=./dist/degra cmd/main.go
 
 build_all:
 	GOOS=linux GOARCH=amd64 go build  -o ./dist/degra_linux_amd64  ./cmd/main.go
