@@ -1,5 +1,7 @@
 # degra
 
+get DEpendency GRAph from ast. 
+
 `degra` читает JSON от `ast-go`, `ast-js`, `ast-php` или `ast-py` из stdin и печатает в stdout зависимости между файлами из этого JSON.
 
 ```sh
