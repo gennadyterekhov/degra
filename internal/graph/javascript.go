@@ -27,13 +27,21 @@ func jsEdges(files Document, add func(string, string)) error {
 			return err
 		}
 		walk(tree, func(n node) {
-			spec := jsSpecifier(n)
-			if kind := spec.number("kind"); kind == tsStringLiteral || kind == tsTemplateLiteral {
-				add(from, jsTarget(files, from, spec.text("text")))
+			if specifier, ok := jsImportName(n); ok {
+				add(from, jsTarget(files, from, specifier))
 			}
 		})
 	}
 	return nil
+}
+
+func jsImportName(n node) (string, bool) {
+	spec := jsSpecifier(n)
+	kind := spec.number("kind")
+	if kind == tsStringLiteral || kind == tsTemplateLiteral {
+		return spec.text("text"), true
+	}
+	return "", false
 }
 
 func jsSpecifier(n node) node {

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 
 	"github.com/gennadyterekhov/degra/internal/graph"
@@ -22,13 +21,6 @@ type projectViolation struct {
 	ToLayer   string `json:"toLayer"`
 }
 
-type parseRequest struct {
-	Language    string
-	Root        string
-	Interpreter string
-	Files       []string
-}
-
 type projectRequest struct {
 	Language   string
 	Layers     []string
@@ -36,48 +28,12 @@ type projectRequest struct {
 	References []graph.Reference
 }
 
-func ParseProject(toolRoot string, input io.Reader, output io.Writer) error {
-	var request parseRequest
-	if err := json.NewDecoder(input).Decode(&request); err != nil {
-		return err
-	}
-	if !slices.Contains([]string{"go", "js", "php", "py"}, request.Language) {
-		return errors.New("unknown project language")
-	}
-	if len(request.Files) == 0 {
-		_, err := io.WriteString(output, "{\"trees\":{},\"errors\":{}}\n")
-		return err
-	}
-	temp, err := os.MkdirTemp("", "degra-parse-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(temp)
-	astCommand, err := projectTool("ast-"+request.Language, toolRoot, temp, request.Interpreter)
-	if err != nil {
-		return err
-	}
-	manifest, err := json.Marshal(request.Files)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(astCommand[0], append(slices.Clone(astCommand[1:]), "--project-files")...)
-	cmd.Dir = request.Root
-	cmd.Stdin = bytes.NewReader(manifest)
-	data, err := commandOutput(cmd)
-	if err != nil {
-		return err
-	}
-	_, err = output.Write(data)
-	return err
-}
-
 func RunProject(toolRoot string, input io.Reader, output io.Writer) error {
 	var request projectRequest
 	if err := json.NewDecoder(input).Decode(&request); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"go", "js", "php", "py"}, request.Language) {
+	if !graph.SupportsLanguage(request.Language) {
 		return errors.New("unknown project language")
 	}
 	temp, err := os.MkdirTemp("", "degra-project-")
@@ -107,84 +63,58 @@ func RunProject(toolRoot string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(checker[0], append(slices.Clone(checker[1:]), "--config", configPath, "--references", referencesPath)...)
+	cmd := checker.command("--config", configPath, "--references", referencesPath)
 	cmd.Stdin = bytes.NewReader(graphJSON)
 	data, err := commandOutput(cmd)
 	var status *exec.ExitError
 	if err != nil && (!errors.As(err, &status) || status.ExitCode() != 1) {
 		return err
 	}
-	var issues []struct {
-		Index     int
-		FromLayer string
-		ToLayer   string
-	}
+	var issues []checkerIssue
 	if err := json.Unmarshal(data, &issues); err != nil {
 		return fmt.Errorf("degra-checker: %w", err)
 	}
-	violations := make([]string, 0, len(issues))
-	details := make([]projectViolation, 0, len(issues))
+	result, err := projectResult(edges, references, issues)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(result)
+}
+
+type checkerIssue struct {
+	Index     int
+	FromLayer string
+	ToLayer   string
+}
+
+type projectResponse struct {
+	Edges            []graph.Edge       `json:"edges"`
+	Violations       []string           `json:"violations"`
+	ViolationDetails []projectViolation `json:"violationDetails"`
+}
+
+func projectResult(edges []graph.Edge, references []graph.Reference, issues []checkerIssue) (projectResponse, error) {
+	result := projectResponse{
+		Edges:            edges,
+		Violations:       make([]string, 0, len(issues)),
+		ViolationDetails: make([]projectViolation, 0, len(issues)),
+	}
 	for _, issue := range issues {
 		if issue.Index < 0 || issue.Index >= len(references) {
-			return errors.New("degra-checker returned an invalid reference index")
+			return projectResponse{}, errors.New("degra-checker returned an invalid reference index")
 		}
 		ref := references[issue.Index]
-		details = append(details, projectViolation{
+		result.ViolationDetails = append(result.ViolationDetails, projectViolation{
 			Edge: ref.Edge, Line: ref.Line, FromLayer: issue.FromLayer, ToLayer: issue.ToLayer,
 		})
 		location := ref.From
 		if ref.Line > 0 {
 			location += ":" + strconv.Itoa(ref.Line)
 		}
-		violations = append(violations, fmt.Sprintf("%s -> %s: cannot import package from lower layer (%s -> %s)",
+		result.Violations = append(result.Violations, fmt.Sprintf("%s -> %s: cannot import package from lower layer (%s -> %s)",
 			location, ref.Specifier, issue.FromLayer, issue.ToLayer))
 	}
-	return json.NewEncoder(output).Encode(struct {
-		Edges            []graph.Edge       `json:"edges"`
-		Violations       []string           `json:"violations"`
-		ViolationDetails []projectViolation `json:"violationDetails"`
-	}{edges, violations, details})
-}
-
-func projectTool(name, root, temp, interpreter string) ([]string, error) {
-	if directory := os.Getenv("IMPORT_LAYERS_TOOLS"); directory != "" {
-		command, err := exec.LookPath(filepath.Join(directory, name))
-		return []string{command}, err
-	}
-	if command, err := exec.LookPath(name); err == nil {
-		return []string{command}, nil
-	}
-	if root == "" {
-		return nil, fmt.Errorf("%s not found on PATH", name)
-	}
-	scripts := map[string][2]string{
-		"ast-js":  {"node", "ast-js.js"},
-		"ast-php": {"php", "ast-php.php"},
-		"ast-py":  {"python3", "ast-py.py"},
-	}
-	if script, ok := scripts[name]; ok {
-		if interpreter == "" {
-			interpreter = script[0]
-		}
-		return []string{interpreter, filepath.Join(root, name, script[1])}, nil
-	}
-	binary := filepath.Join(temp, name)
-	packagePath := "."
-	if name == "degra-checker" {
-		packagePath = "./cmd"
-	}
-	_, err := commandOutput(exec.Command("go", "-C", filepath.Join(root, name), "build", "-o", binary, packagePath))
-	return []string{binary}, err
-}
-
-func commandOutput(cmd *exec.Cmd) ([]byte, error) {
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if err != nil {
-		return stdout.Bytes(), fmt.Errorf("%s: %s%w", filepath.Base(cmd.Path), stderr.String(), err)
-	}
-	return stdout.Bytes(), nil
+	return result, nil
 }
 
 func writeProjectJSON(path string, value any) error {

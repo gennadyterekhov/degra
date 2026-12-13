@@ -1,90 +1,52 @@
 # degra
 
-get DEpendency GRAph from ast. 
+Build a file dependency graph from JSON produced by [ast-go](https://github.com/gennadyterekhov/ast-go), [ast-js](https://github.com/gennadyterekhov/ast-js), [ast-php](https://github.com/gennadyterekhov/ast-php), or [ast-py](https://github.com/gennadyterekhov/ast-py). Check the resulting graph against import-layer rules with [degra-checker](https://github.com/gennadyterekhov/degra-checker).
 
-`degra` читает JSON от `ast-go`, `ast-js`, `ast-php` или `ast-py` из stdin и печатает в stdout зависимости между файлами из этого JSON.
+## Build and run
 
-# build
-
-    make build_all
-
-# run
+Requires Go 1.23 or later to build.
 
 ```sh
+go build -o degra ./cmd
 ./degra --lang go --go-module github.com/gennadyterekhov/import-layers-go < examples/ast-go-no-vendor.json
 ./degra --lang js < examples/ast-js-no-vendor.json
 ./degra --lang php < examples/ast-php-no-vendor.json
 ./degra --lang py < examples/ast-py-no-vendor.json
 ```
 
-Для дерева одного файла укажите его относительный путь через `--file-name`. Для дерева каталога CLI берёт пути из ключей входного объекта.
+For a directory AST, input keys supply project-relative file paths. For a single-file AST, pass its relative path with `--file-name`.
 
-По умолчанию каждый ключ — путь к файлу, а его значение — отсортированный список файлов, которые он импортирует. Ключи появляются только для файлов с найденными зависимостями. Если связей нет, результат — `{}`.
+By default, stdout contains an import map, such as `{"src/main.ts":["src/lib.ts"]}`. Only files with resolved outgoing edges appear as keys. With `--graph-edges`, stdout contains an array such as `[{"from":"src/main.ts","to":"src/lib.ts"}]`. Both formats contain unique edges in path order. Empty graphs are `{}` or `[]`, respectively. Command errors go to stderr with exit code 2.
 
-```json
-{"src/main.ts":["src/lib.ts"]}
-```
+## Import resolution
 
-С флагом `--graph-edges` CLI выводит массив связей, отсортированный по `from`, затем по `to`. Если связей нет, результат — `[]`.
+Resolution uses files present in the input AST.
 
-```json
-[{"from":"src/main.ts","to":"src/lib.ts"}]
-```
+- **Go** resolves relative and vendored imports. Set `--go-module` to the module path from `go.mod` to resolve imports within the module. Standalone AST input has no build settings or module replacements.
+- **JavaScript and TypeScript** resolve imports, re-exports, `require`, `import()`, and type imports with literal paths. Targets are searched by relative path or under `node_modules`. TypeScript path aliases and package `exports` and `main` fields require metadata beyond the AST.
+- **PHP** matches `use` statements to declared classes, functions, and constants. It resolves static `include` and `require` paths, including concatenations with `__DIR__` or `__FILE__`.
+- **Python** resolves absolute and relative imports, including projects with a `src` layout and recognized dynamic imports with literal module names.
 
-В обоих форматах связи уникальны. Ошибки идут в stderr, код завершения — `2`.
+## Reverse and visualize a graph
 
-- **Go.** Передайте объявленный в `go.mod` путь модуля через `--go-module`, чтобы сопоставить импорты модуля с каталогами. Относительные и vendored-импорты разрешаются по путям из входа. В AST отсутствуют настройки сборки и замены модулей.
-- **JS/TS.** Поддерживаются импорты, реэкспорты, `require`, `import()` и импорты типов со строковым путём. Цели ищутся среди предоставленных файлов по относительному пути или в `node_modules`. Для алиасов TS и полей `exports` и `main` пакетов нужны данные, которых в AST нет.
-- **PHP.** Директивы `use` сопоставляются с объявленными классами, функциями и константами. Статические `include` и `require` разрешаются по относительным путям и выражениям с `__DIR__` или `__FILE__`.
-- **Python.** Поддерживаются абсолютные и относительные импорты, включая проекты с каталогом `src`, и распознаваемые вызовы динамического импорта со строковым именем модуля.
-
-## Кто импортирует файл
-
-`degra reverse` принимает JSON-граф в любом из двух форматов `degra`. По умолчанию команда выводит объект, где ключ — импортируемый файл, а значение — отсортированный список файлов, которые импортируют его напрямую.
+`reverse` accepts either graph format. It preserves all input nodes, including isolated nodes in an import map, and emits direct importers in path order. For example, `{"main.php":["lib.php"]}` becomes `{"lib.php":["main.php"],"main.php":[]}`.
 
 ```sh
-go run ./cmd reverse < examples/output/imports-php.json > importers.json
+./degra reverse < examples/output/imports-php.json > importers.json
+./degra reverse --format html < examples/output/imports-php.json > importers.html
+./degra reverse --format dot < examples/output/imports-php.json > importers.dot
 ```
 
-Например, из `{"main.php":["lib.php"]}` получится `{"lib.php":["main.php"],"main.php":[]}`. В результате остаются все файлы из входного графа, включая явно заданные изолированные узлы. Команда обращает каждое прямое ребро. Циклы и петли хранятся как обычные ссылки между ключами.
+Open the HTML file in a browser to explore the graph offline. Expand a directory to see its files, or search for a file by name or path to see its direct and transitive importers.
 
-## Визуализация всего графа
+DOT arrows point from a file to its importer. Use `--no-labels` for compact nodes with full paths in tooltips. To render an SVG with [Graphviz](https://graphviz.org/download/), run `sfdp -Goverlap=prism -Gsplines=line -Tsvg importers.dot -o importers.svg`.
 
-Для интерактивного просмотра создайте HTML из каталога `degra`:
+## Frontend integration
 
-```sh
-go run ./cmd reverse --format html < examples/er/output/ast-php-er-imports.json > examples/er/output/importers.html
-```
+The `--parse-project TOOL_ROOT` command reads a JSON request with `language`, `root`, `files`, and an optional `interpreter`. It runs the corresponding AST exporter in the project directory and returns its project-mode response.
 
-Откройте `importers.html` в браузере. Граф встроен в файл и работает без сети. В общем виде файлы сгруппированы по папкам первого уровня. Число на стрелке между папками показывает количество прямых файловых связей в этом направлении. Нажмите на папку, чтобы увидеть файлы и связи внутри неё, и на её заголовок, чтобы свернуть.
+The `--project TOOL_ROOT` command reads `language`, `layers`, `trees`, and language-resolved `references`. It matches references to AST import sites, passes the graph and references to `degra-checker`, and returns `edges`, `violations`, and `violationDetails`.
 
-Выберите раскрытый файл или найдите его по имени либо части пути. В режиме импортёров выбранный файл находится слева, прямые импортёры выделены зелёным в следующей колонке, а остальные разложены по кратчайшему числу шагов и выделены оранжевым. Порядок узлов в колонках подбирается по соседним связям, чтобы сократить пересечения. Связи внутри колонки и связи, ведущие назад, показаны пунктиром. Колесо мыши меняет масштаб, перетаскивание перемещает граф, а кнопка «Весь граф» возвращает обзор с ранее раскрытыми папками.
+Put the tool executables on `PATH` or set `IMPORT_LAYERS_TOOLS` to their directory. A checkout root can supply the JS, PHP, and Python scripts and the checker source as fallbacks.
 
-### Экспорт в SVG через Graphviz
-
-Установите [Graphviz](https://graphviz.org/download/). Из каталога `degra` выполните:
-
-```sh
-go run ./cmd reverse --format dot < examples/er/output/ast-php-er-imports.json > examples/er/output/er-importers.dot
-
-sfdp -Goverlap=prism -Gsplines=line -Tsvg examples/er/output/er-importers.dot -o examples/er/output/er-importers.svg
-```
-
-Откройте SVG в браузере. По умолчанию вершины подписаны полными путями и окрашены по первому сегменту пути. Стрелка идёт от импортируемого файла к импортирующему. Раскладка `sfdp` рассчитана на большие графы. [Документация Graphviz sfdp](https://graphviz.org/docs/layouts/sfdp/)
-
-Для компактного обзора добавьте `--no-labels`. Полные пути останутся во всплывающих подсказках.
-
-```sh
-go run ./cmd reverse --format dot --no-labels < examples/er/output/imports-php.json > importers-compact.dot
-sfdp -Goverlap=prism -Gsplines=line -Tsvg importers-compact.dot -o importers-compact.svg
-```
-
-Для иерархической раскладки слева направо можно использовать тот же DOT:
-
-```sh
-dot -Grankdir=LR -Tsvg examples/er/output/er-importers.dot -o examples/er/output/importers-layered.svg
-```
-
-Для интерактивной работы с узлами и фильтрами откройте `er-importers.dot` в Gephi как ориентированный граф. [Документация импорта DOT в Gephi](https://docs.gephi.org/desktop/User_Manual/Import/GraphViz_DOT_Format/)
-
-Тесты запускаются командой `go test ./...`.
+Run tests with `go test ./...`. Run `make build_all` to build Linux, macOS, and Windows binaries in `dist/`.

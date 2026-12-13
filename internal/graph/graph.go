@@ -27,13 +27,23 @@ func (d Document) contains(name string) bool {
 	return ok
 }
 
+var resolvers = map[string]func(Document, func(string, string)) error{
+	"js":  jsEdges,
+	"php": phpEdges,
+	"py":  pythonEdges,
+}
+
+func SupportsLanguage(name string) bool {
+	return name == "go" || resolvers[name] != nil
+}
+
 func Build(files Document, lang, goModule string) ([]Edge, error) {
-	resolve := map[string]func(Document, func(string, string)) error{
-		"go":  func(d Document, add func(string, string)) error { return goEdges(d, goModule, add) },
-		"js":  jsEdges,
-		"php": phpEdges,
-		"py":  pythonEdges,
-	}[lang]
+	resolve := resolvers[lang]
+	if lang == "go" {
+		resolve = func(d Document, add func(string, string)) error {
+			return goEdges(d, goModule, add)
+		}
+	}
 
 	seen := make(map[Edge]struct{})
 	if err := resolve(files, func(from, to string) {

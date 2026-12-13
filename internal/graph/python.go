@@ -34,20 +34,9 @@ func pythonEdges(files Document, add func(string, string)) error {
 					add(from, resolve(object(alias).text("name"), absoluteRoots...))
 				}
 			case "ImportFrom":
-				roots := absoluteRoots
-				if level := n.number("level"); level != 0 {
-					dir := path.Dir(from)
-					root := "."
-					if strings.HasPrefix(from, "src/") {
-						root = "src"
-					}
-					for i := 1; i < level && dir != root; i++ {
-						dir = path.Dir(dir)
-					}
-					if dir == root || level < 0 {
-						return
-					}
-					roots = []string{dir}
+				roots := pythonImportRoots(from, n.number("level"), absoluteRoots)
+				if roots == nil {
+					return
 				}
 				base := n.text("module")
 				for _, alias := range n.list("names") {
@@ -69,6 +58,24 @@ func pythonEdges(files Document, add func(string, string)) error {
 		})
 	}
 	return nil
+}
+
+func pythonImportRoots(from string, level int, absoluteRoots []string) []string {
+	if level == 0 {
+		return absoluteRoots
+	}
+	dir := path.Dir(from)
+	root := "."
+	if strings.HasPrefix(from, "src/") {
+		root = "src"
+	}
+	for i := 1; i < level && dir != root; i++ {
+		dir = path.Dir(dir)
+	}
+	if dir == root || level < 0 {
+		return nil
+	}
+	return []string{dir}
 }
 
 func pythonModule(files Document, dirs map[string]bool, name string, roots []string) string {

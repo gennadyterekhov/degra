@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"slices"
 
 	"github.com/gennadyterekhov/degra/internal/graph"
 	"github.com/gennadyterekhov/degra/internal/pipeline"
@@ -36,7 +35,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || !slices.Contains([]string{"go", "js", "php", "py"}, *lang) {
+	if flags.NArg() != 0 || !graph.SupportsLanguage(*lang) {
 		return errors.New("usage: degra --lang go|js|php|py [--go-module PATH] [--file-name PATH] [--graph-edges] < ast.json")
 	}
 

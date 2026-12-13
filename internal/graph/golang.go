@@ -2,6 +2,7 @@ package graph
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strconv"
@@ -15,16 +16,24 @@ type goAST struct {
 	}
 }
 
+func readGoAST(raw json.RawMessage) (goAST, error) {
+	var tree goAST
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return goAST{}, err
+	}
+	if tree.Name == nil || tree.Name.Name == "" {
+		return goAST{}, errors.New("expected Go file AST")
+	}
+	return tree, nil
+}
+
 func goEdges(files Document, module string, add func(string, string)) error {
 	packages := make(map[string][]string)
 	trees := make(map[string]goAST)
 	for _, name := range files.paths() {
-		var tree goAST
-		if err := json.Unmarshal(files[name], &tree); err != nil {
+		tree, err := readGoAST(files[name])
+		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
-		}
-		if tree.Name == nil || tree.Name.Name == "" {
-			return fmt.Errorf("%s: expected Go file AST", name)
 		}
 		trees[name] = tree
 		if !strings.HasSuffix(name, "_test.go") {

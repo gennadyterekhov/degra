@@ -75,12 +75,9 @@ func (sites importSites) matches(ref Reference) bool {
 func findImportSites(language string, raw json.RawMessage) (importSites, error) {
 	sites := importSites{names: make(map[string]bool), lines: make(map[int]bool)}
 	if language == "go" {
-		var tree goAST
-		if err := json.Unmarshal(raw, &tree); err != nil {
+		tree, err := readGoAST(raw)
+		if err != nil {
 			return sites, err
-		}
-		if tree.Name == nil || tree.Name.Name == "" {
-			return sites, fmt.Errorf("expected Go file AST")
 		}
 		for _, spec := range tree.Imports {
 			name, err := strconv.Unquote(spec.Path.Value)
@@ -102,9 +99,8 @@ func findImportSites(language string, raw json.RawMessage) (importSites, error) 
 			return sites, fmt.Errorf("expected TypeScript source file AST")
 		}
 		walk(object(tree).list("statements"), func(n node) {
-			spec := jsSpecifier(n)
-			if kind := spec.number("kind"); kind == tsStringLiteral || kind == tsTemplateLiteral {
-				sites.names[spec.text("text")] = true
+			if specifier, ok := jsImportName(n); ok {
+				sites.names[specifier] = true
 			}
 		})
 	case "php":
